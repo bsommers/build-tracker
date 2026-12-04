@@ -73,6 +73,9 @@
   .k.done { border-left-color:var(--done); }
   .k.failed { border-left-color:var(--fail); }
   @keyframes p { 50% { box-shadow:0 0 14px rgba(56,189,248,.45); } }
+  .tok { margin-top:4px; display:flex; flex-wrap:wrap; gap:4px; }
+  .tok span { font:600 9.5px/1 var(--mono); padding:3px 6px; border-radius:999px; background:#091020; border:1px solid var(--line); color:var(--muted); font-variant-numeric:tabular-nums; }
+  .tok span.cost { color:var(--done); border-color:rgba(52,224,161,.4); }
   .s { float:right; font:700 10.5px/1 var(--mono); text-transform:uppercase; }
   pre { background:var(--panel); border:1px solid var(--line); padding:12px; border-radius:10px; color:var(--muted); max-height:220px; overflow:auto; font:12px/1.45 var(--mono); margin:0; }
 
@@ -96,6 +99,8 @@
         <span class="kpi">ELAPSED <b id="gElapsed">00:00</b></span>
         <span class="kpi" id="gLanesKpi"><b id="gLanes">0/0</b> ACTIVE</span>
         <span class="kpi" id="gDoneKpi">DONE <b id="gDone">0/0</b></span>
+        <span class="kpi" id="gTokKpi" hidden>TOKENS <b id="gTok">0</b></span>
+        <span class="kpi" id="gCostKpi" hidden title="Anthropic API list price; subscription usage is not billed this way">COST <b id="gCost">$0</b> <span class="m">est., API list price</span></span>
       </div>
       <button type="button" class="toggle-btn" id="gToggle" aria-expanded="true" aria-controls="gWrap">
         <span id="gToggleLbl">Collapse</span>
@@ -142,6 +147,33 @@
   try { initC = localStorage.getItem(KEY) === '1'; } catch {}
   setCollapsed(initC);
   $('gToggle').addEventListener('click', () => setCollapsed(!$('ganttCard').classList.contains('collapsed')));
+
+  const fmtTok = n => n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(n || 0);
+  const fmtUsd = c => c == null ? '$?' : c >= 100 ? '$' + c.toFixed(0) : '$' + c.toFixed(2);
+  let tokens = null;
+  function tokBadges(id) {
+    const r = tokens && tokens.tasks && tokens.tasks[id];
+    if (!r) return '';
+    const parts = [`in ${fmtTok(r.input)}`, `out ${fmtTok(r.output)}`];
+    if (r.cacheRead || r.cacheWrite) parts.push(`cache r ${fmtTok(r.cacheRead)} / w ${fmtTok(r.cacheWrite)}`);
+    if (r.contextPct != null) parts.push(`ctx ${r.contextPct}%`);
+    return `<div class="tok">${parts.map(x => `<span>${esc(x)}</span>`).join('')}<span class="cost" title="${esc(r.tier || 'unknown model')} · est., API list price${r.priceUnverified ? ' · unverified price: version not in the price table, priced as ' + esc(r.tier) : ''}">${esc(fmtUsd(r.cost))}${r.priceUnverified ? ' (unverified price)' : ''}</span></div>`;
+  }
+  function renderTokenKpis() {
+    const tot = tokens && tokens.total;
+    const has = !!(tokens && tokens.tasks && Object.keys(tokens.tasks).length);
+    $('gTokKpi').hidden = $('gCostKpi').hidden = !has;
+    if (!has) return;
+    $('gTok').textContent = fmtTok(tot.input + tot.cacheRead + tot.output);
+    $('gCost').textContent = fmtUsd(tot.cost) + (tot.unpriced ? '+' : '') + (tot.unverified ? ' (unverified price)' : '');
+  }
+  async function refreshTokens() {
+    try {
+      const r = await fetch('tokens.json?' + Date.now());
+      tokens = r.ok ? await r.json() : null;
+    } catch (_) { tokens = null; }
+    renderTokenKpis();
+  }
 
   let lastData = null;
   let taskById = {};
@@ -247,13 +279,15 @@
       $('sum').textContent = `${x}/${tasks.length} done · ${runN} running`;
       $('bar').firstChild.style.width = (100 * x / n) + '%';
       renderGantt(d);
-      $('g').innerHTML = tasks.map(t => `<div class="k ${esc(t.state)}"><span class="s">${esc(t.state)}</span><b>${esc(t.id)} · ${esc(t.title)}</b><div class="m">model: ${esc(t.model || '—')}${t.start ? ' · ' + Math.round((t.end || nowS) - t.start) + 's' : ''}</div><div>${esc(t.note || '')}</div></div>`).join('');
+      $('g').innerHTML = tasks.map(t => `<div class="k ${esc(t.state)}"><span class="s">${esc(t.state)}</span><b>${esc(t.id)} · ${esc(t.title)}</b><div class="m">model: ${esc(t.model || '—')}${t.start ? ' · ' + Math.round((t.end || nowS) - t.start) + 's' : ''}</div><div>${esc(t.note || '')}</div>${tokBadges(t.id)}</div>`).join('');
       $('l').textContent = (d.log || []).slice(-30).reverse().map(e => new Date(e[0] * 1000).toLocaleTimeString() + ' ' + e[1] + ' ' + e[2] + ' ' + e[3]).join('\n');
     } catch (_) {}
   }
 
   refresh();
+  refreshTokens().then(refresh);
   setInterval(refresh, 1500);
+  setInterval(refreshTokens, 5000);
   setInterval(() => { if (lastData) renderGantt(lastData); }, 1000);
 })();
 </script>

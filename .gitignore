@@ -1,2 +1,6 @@
 status.json
 __pycache__/
+plan.json
+events/
+tokens/
+.gantt-cursor
